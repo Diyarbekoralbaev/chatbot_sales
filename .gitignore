@@ -198,3 +198,4 @@ openapi.json
 # Webhook logs
 webhooks.log
 
+.ruff_cache/

@@ -12,7 +12,6 @@ This keeps ai_handler.py orchestration clean.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 from .system import SYSTEM_PROMPT
 
@@ -26,7 +25,7 @@ class UmarAIStageIds:
 
 def build_umari_stage_system_prompt(
     *,
-    current_status_id: Optional[str],
+    current_status_id: str | None,
     target_goal: str,
     history_md: str,
     stage_ids: UmarAIStageIds = UmarAIStageIds(),

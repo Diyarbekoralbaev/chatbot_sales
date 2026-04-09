@@ -1,0 +1,39 @@
+[project]
+name = "chatbot-sales"
+version = "0.2.0"
+description = "AmoCRM AI sales chatbot (Gemini + X-Auth-Token chat send)"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["old", "venv", ".venv", "app/prompts"]
+
+[tool.ruff.lint]
+select = [
+  "E", "F", "W",   # pycodestyle + pyflakes
+  "I",             # isort
+  "B",             # bugbear
+  "UP",            # pyupgrade
+  "SIM",           # simplify
+  "RUF",           # ruff-specific
+]
+ignore = [
+  "E501",          # line-too-long (handled by formatter)
+  "B008",          # function calls in defaults (FastAPI Depends pattern)
+  "RUF001",        # Cyrillic ambiguity — prompts are intentionally Russian/Uzbek
+  "RUF002",        # same, for docstrings
+  "RUF003",        # same, for comments
+]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # allow unused re-exports
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+extend-exclude = "old/|venv/"

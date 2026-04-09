@@ -1,465 +1,252 @@
-# AmoCRM Chatbot - v2 API Integration Complete ✅
+# chatbot-sales
 
-## 🎯 Current Status
+A Python FastAPI service that turns an amoCRM account into an AI sales chatbot powered by Google Gemini. It listens for incoming chat webhooks from amoCRM (Telegram, WhatsApp, Instagram — any channel amoCRM's native integrations bring in), generates a contextual reply with Gemini, sends the reply back into the exact same chat via a browser-session `X-Auth-Token`, and advances the lead's pipeline stage.
 
-Your bot now has a **fully functional, production-ready AmoCRM Chat API v2 integration**.
+## Why this architecture
 
-### What Works
+Most amoCRM bot integrations go through **Chat API v2 custom-origin** (`POST /v2/origin/custom/{scope_id}`). That path **does not work** when the message arrived via amoCRM's own Telegram / WhatsApp connector — amoCRM returns `400 VALIDATION_ERROR error_sub_code 352 "chat origin mismatch"`, because the chat belongs to the native channel's scope, not yours.
 
-✅ **Message Reception** - Webhook receives messages from Telegram (via WhatCRM custom origin)
+The only reliable code-level path that preserves manager-style replies into native channels is the **browser-session v1 endpoint**:
 
-✅ **AI Response Generation** - Gemini generates intelligent responses based on conversation context
+```
+POST https://amojo.amocrm.ru/v1/chats/{amojo_account_id}/{chat_id}/messages
+X-Auth-Token: <browser session token from a real manager>
+```
 
-✅ **Secure Message Sending** - HMAC-SHA1 signed requests to AmoCRM v2 API
+That's what this bot uses. Every other channel send path is intentionally absent.
 
-✅ **Automatic Lead Management** - Creates leads, updates status, tracks timeline
+## Request flow
 
-✅ **Fallback Support** - Falls back to v1 API if v2 fails (backward compatible)
+```
+ ┌──────────────┐   webhook   ┌──────────────────┐
+ │ amoCRM (TG)  │───────────▶ │  FastAPI /webhook│
+ └──────────────┘             └────────┬─────────┘
+                                       │ parse + filter (external author only)
+                                       ▼
+                              ┌─────────────────┐
+                              │  lead_resolver  │──▶ REST v4 (fetch / create lead+contact)
+                              └────────┬────────┘
+                                       │
+                                       ▼
+                              ┌─────────────────┐
+                              │  status_router  │── skip if buy-intent? ──▶ return
+                              └────────┬────────┘
+                                       │
+                                       ▼
+                              ┌─────────────────┐
+                              │ reply_generator │──▶ history.compare (timeline + amojo)
+                              │                 │──▶ prompt_builder (stage-aware)
+                              │                 │──▶ Gemini (retry on 503/429)
+                              │                 │──▶ json_normalize (apostrophe fix)
+                              └────────┬────────┘
+                                       │
+                                       ▼
+                              ┌──────────────────┐
+                              │ amocrm.chat.send │──▶ v1 X-Auth-Token endpoint
+                              └────────┬─────────┘
+                                       │ only on success
+                                       ▼
+                              ┌──────────────────┐
+                              │  REST v4 PATCH   │ lead.status_id
+                              └──────────────────┘
+```
 
-✅ **Production Ready** - Tested, documented, error-handled
+## Project layout
 
----
+```
+app/
+├── main.py                # FastAPI assembly, lifespan, uvicorn entry
+├── settings.py            # Pydantic BaseSettings — ALL env vars
+├── logging_config.py      # structured stdout logging
+├── api/                   # HTTP routes (thin)
+│   ├── webhook.py
+│   ├── oauth.py           # /oauth/callback
+│   ├── tokens.py          # /tokens inspection
+│   └── health.py          # /
+├── core/                  # pure business logic, no HTTP/DB
+│   ├── models.py          # dataclasses: WebhookMessage, AIReply, ResolvedLead
+│   ├── pipelines.py       # pipeline/status ID constants + behavior map
+│   ├── webhook_parser.py  # form-data → WebhookMessage
+│   ├── json_normalize.py  # apostrophe + UmarAI JSON parser
+│   ├── status_router.py   # initial/next status, buy-intent skip
+│   ├── prompt_builder.py  # pipeline + stage → (system_text, user_text)
+│   ├── lead_resolver.py   # resolve or auto-create lead + contact
+│   ├── reply_generator.py # history → prompt → Gemini → AIReply
+│   └── message_processor.py # thin orchestrator
+├── integrations/
+│   ├── amocrm/
+│   │   ├── client.py      # shared httpx client factories
+│   │   ├── oauth.py       # OAuth token lifecycle (DB-backed)
+│   │   ├── rest.py        # REST v4: leads, contacts, status
+│   │   ├── chat.py        # X-Auth-Token Chat API v1 send (primary)
+│   │   └── history.py     # two history sources + winner logger
+│   ├── gemini/
+│   │   └── client.py      # Gemini SDK wrapper + transient retry
+│   └── anamarket/
+│       └── api.py         # product lookup for Anamarket prompt
+├── db/
+│   ├── base.py            # declarative base + engine
+│   ├── session.py         # async_session_maker
+│   └── models.py          # AmoCRMToken
+└── prompts/               # Gemini system prompts per pipeline
+    ├── umari/
+    ├── anamarket/
+    └── rekruting/
 
-## 📁 Key Files
+old/                       # legacy code preserved for reference
+├── app_legacy/
+└── scripts_legacy/
+```
 
-### Documentation (Start Here!)
+## Prerequisites
 
-1. **[QUICKSTART.md](./QUICKSTART.md)** ⭐ **START HERE**
-   - 3-step testing procedure
-   - How to deploy
-   - Common issues & fixes
+- Python 3.12+
+- PostgreSQL 14+
+- amoCRM account on Расширенный plan or higher
+- A Private Integration inside amoCRM (Settings → Integrations → Create Integration) — OAuth client_id + client_secret
+- A public HTTPS URL pointing at port 2222 (ngrok, Cloudflare Tunnel, nginx…)
+- A Google AI Studio API key (https://aistudio.google.com/apikey)
 
-2. **[VISUAL_GUIDE.md](./VISUAL_GUIDE.md)**
-   - Flow diagrams
-   - Architecture overview
-   - Security explanation
-
-3. **[CHAT_API_V2_GUIDE.md](./CHAT_API_V2_GUIDE.md)**
-   - Comprehensive API reference
-   - Troubleshooting guide
-   - Future improvements
-
-4. **[IMPLEMENTATION_COMPLETE.md](./IMPLEMENTATION_COMPLETE.md)**
-   - What was implemented
-   - Architecture details
-   - v1 vs v2 comparison
-
-### Code
-
-- **[app/services/amojo_v2_send.py](./app/services/amojo_v2_send.py)** - Core v2 API module
-- **[app/functions/webhook.py](./app/functions/webhook.py)** - Webhook handler (updated)
-
-### Testing Scripts
+## Setup
 
 ```bash
-# 1. Verify configuration
-python scripts/diagnose_v2_config.py
-
-# 2. Test v2 API directly
-python scripts/test_v2_origin_send_message.py
-
-# 3. Test integrated wrapper
-python scripts/test_v2_integrated.py
-```
-
----
-
-## 🚀 Quick Start (30 seconds)
-
-```bash
-# 1. Check configuration
-python scripts/diagnose_v2_config.py
-
-# Expected: ✅ ALL CHECKS PASSED!
-
-# 2. Start the bot
-python app/main.py
-
-# 3. Send a message in Telegram
-# → Bot responds automatically ✅
-# → Message appears in AmoCRM chat instantly ✅
-```
-
----
-
-## 🔧 Configuration (.env)
-
-```dotenv
-# AmoCRM API
-AMOCRM_CLIENT_ID=b5462bb8-bb63-4187-b3ce-d4b4b467922b
-AMOCRM_CLIENT_SECRET=qkvWGO0Tf5Mlne1x2A71x9YprzzkSWc3vLRGePKxyN16s5h8wWqLov5YLfJ5tTRw
-AMOCRM_BASE_URL=https://ibrohimovuu.amocrm.ru
-AMOCRM_SUBDOMAIN=ibrohimovuu
-
-# AmoCRM Chat API v2 (NEW!)
-AMOJO_V2_SCOPE_ID=201468ec-a587-45f2-b33e-8d36a54e80e9_5d380ce3-5b21-465b-a42c-4d7e65906d1c
-AMOJO_V2_SECRET=07cbf2060d3e1dc16c6b5315e8b8e8ea2b6ce39f
-AMOJO_V2_BOT_REF_ID=3f4f558c-6aef-4757-af37-6d7338f59142
-AMOJO_V2_SENDER_ID=umarai-bot-001
-AMOJO_V2_SENDER_NAME=UmarAI Bot
-
-# Gemini AI
-GEMINI_API_KEY=AIzaSyDIR6kXwS0ga7dEs7AZIW8nOalsYXmrwJs
-GEMINI_MODEL=gemini-2.5-flash
-
-# Database
-DB_HOST=127.0.0.1
-DB_PORT=5432
-DB_USER=postgres
-DB_PASS=happynation
-DB_NAME=chatbot
-```
-
----
-
-## 📊 Architecture
-
-```
-┌────────────────────┐
-│  Telegram User     │
-└─────────┬──────────┘
-          │
-          ▼
-┌────────────────────┐
-│  WhatCRM Bot       │
-│  (or Your Telegram)│
-└─────────┬──────────┘
-          │ POST /webhook
-          ▼
-┌────────────────────────────┐
-│  Your Backend              │
-│  - webhook.py             │
-│  - ai_handler.py          │
-│  - amojo_v2_send.py ✅    │
-└─────────┬──────────────────┘
-          │
-          ├─→ Generate AI response
-          ├─→ HMAC-SHA1 sign request
-          └─→ POST /v2/origin/custom/...
-                    │
-                    ▼
-          ┌──────────────────────┐
-          │  AmoCRM Chat API v2  │
-          │  Status: 200 OK ✅   │
-          └──────────┬───────────┘
-                     │
-                     ▼
-          ┌──────────────────────┐
-          │  AmoCRM Database     │
-          │  - Chat message      │
-          │  - Lead updated      │
-          │  - Timeline entry    │
-          └──────────┬───────────┘
-                     │
-                     ▼
-          ┌──────────────────────┐
-          │  AmoCRM UI           │
-          │  Message appears! ✅ │
-          └──────────────────────┘
-```
-
----
-
-## ✨ Features
-
-### Message Sending
-- ✅ Send text messages from bot to user
-- ✅ Auto-signature (HMAC-SHA1)
-- ✅ No token expiration issues
-- 🔮 File attachments (coming soon)
-- 🔮 Rich formatting (coming soon)
-
-### Lead Management
-- ✅ Auto-create leads from webhook
-- ✅ Update lead status based on AI intent
-- ✅ Track conversation timeline
-- ✅ Link messages to contacts
-
-### AI Integration
-- ✅ Gemini for response generation
-- ✅ Context-aware replies
-- ✅ Pipeline-specific prompts (UmarAI, Rekruting, Anamarket)
-- ✅ JSON parsing for structured responses
-
-### Reliability
-- ✅ Webhook deduplication (avoid duplicates)
-- ✅ Message debouncing (combine rapid messages)
-- ✅ Fallback to v1 API if v2 fails
-- ✅ Graceful error handling
-
----
-
-## 🧪 Testing
-
-### Test 1: Configuration
-```bash
-python scripts/diagnose_v2_config.py
-```
-Verifies all env vars and HMAC signature generation.
-
-**Expected Output:**
-```
-✅ AMOJO_V2_SCOPE_ID ... 
-✅ AMOJO_V2_SECRET ...
-✅ AMOJO_V2_BOT_REF_ID ...
-✅ ALL CHECKS PASSED!
-```
-
-### Test 2: v2 API Direct
-```bash
-python scripts/test_v2_origin_send_message.py
-```
-Tests message sending with signature headers.
-
-**Expected Output:**
-```
-Status: 200
-✅ Chat imported successfully!
-✅ Message sent successfully!
-```
-
-### Test 3: Integrated Wrapper
-```bash
-python scripts/test_v2_integrated.py
-```
-Tests the wrapper function used in production.
-
-**Expected Output:**
-```
-✅ SUCCESS!
-Response: {"new_message": {...}}
-```
-
-### Test 4: Full Flow (Manual)
-1. Start bot: `python app/main.py`
-2. Send message in Telegram
-3. Check AmoCRM chat
-4. Verify message appears instantly ✅
-
----
-
-## 🔐 Security
-
-The v2 API uses **HMAC-SHA1 signing** instead of token-based auth:
-
-```
-Secret Key (from env) 
-    + Request Data (method, MD5, date, path)
-    = Signature (X-Signature header)
-    = Verified by AmoCRM = Access Granted ✅
-```
-
-Benefits:
-- No token expiration
-- Signature changes per request
-- More secure than static tokens
-- Standard industry practice (same as AWS, GitHub API)
-
----
-
-## 📈 Performance
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| Message latency | 1-3s | User sees response within 2-3 seconds |
-| Network calls | 6-8 per message | Lead fetch, AI generation, message send |
-| Signature generation | <1ms | Cryptographic ops are fast |
-| Webhook processing | ~50ms | Parsing and validation |
-| Total cycle | ~1.5-4s | Depends on Gemini response time |
-
----
-
-## 🐛 Troubleshooting
-
-### Message not appearing in AmoCRM
-
-**Step 1:** Check bot is running
-```bash
-# Look for: "Listening on 0.0.0.0:8000"
-tail -f logs/app.log
-```
-
-**Step 2:** Verify configuration
-```bash
-python scripts/diagnose_v2_config.py
-```
-
-**Step 3:** Run integration test
-```bash
-python scripts/test_v2_integrated.py
-```
-
-**Step 4:** Check webhook logs
-```bash
-# Look for: "v2 custom origin send succeeded"
-```
-
-### Status 401 Unauthorized
-
-✅ Solution:
-```bash
-# Verify secret key matches
-grep AMOJO_V2_SECRET .env
-# Compare with AmoCRM channel settings
-```
-
-### Status 403 Forbidden
-
-✅ Solution:
-```bash
-# Run diagnostic
-python scripts/diagnose_v2_config.py
-
-# If signature test fails, secret might be wrong
-```
-
-More help: See [CHAT_API_V2_GUIDE.md](./CHAT_API_V2_GUIDE.md) → Troubleshooting
-
----
-
-## 📚 Documentation Map
-
-```
-QUICKSTART.md ──────→ Start here! (3-step guide)
-      ↓
-VISUAL_GUIDE.md ────→ Understand architecture
-      ↓
-CHAT_API_V2_GUIDE.md ─→ Deep dive (API reference)
-      ↓
-IMPLEMENTATION_COMPLETE.md ─→ Technical details
-```
-
----
-
-## 🚀 Deployment
-
-### Local Development
-```bash
-# 1. Install deps
+# 1. Clone + venv
+git clone <your-repo> chatbot_sales
+cd chatbot_sales
+python3.12 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 
-# 2. Configure .env
-# Update: AMOCRM_REDIRECT_URI, other vars
+# 2. PostgreSQL database
+createdb -U postgres chatbot
 
-# 3. Start bot
+# 3. Env file
+cp .env.example .env
+# Fill in every value (see "Environment variables" below)
+
+# 4. Expose port 2222 publicly (dev)
+ngrok http 2222
+# copy the https URL into AMOCRM_REDIRECT_URI in .env
+
+# 5. Bootstrap OAuth tokens (browser flow)
+#    In amoCRM integration settings set Redirect URI to:
+#      https://<your-public-host>/oauth/callback
+#    Start the bot:
 python app/main.py
+#    Open amoCRM, click "Authorize" — tokens land in DB automatically.
 
-# 4. Expose webhook (ngrok)
-ngrok http 8000
+# 6. Capture X-Auth-Token from a manager browser session
+#    (see AMOJO_X_AUTH_TOKEN instructions in .env.example)
+#    Paste into .env.
+
+# 7. Add the webhook URL in amoCRM:
+#    Settings → Integrations → your integration → Webhooks → Add
+#    URL: https://<your-public-host>/webhook
+#    Events: Chat message added
+
+# 8. Restart the bot
+python app/main.py
 ```
 
-### Production
+## Environment variables
+
+Every variable is defined in `app/settings.py` via Pydantic `BaseSettings`. See `.env.example` for the canonical template with inline documentation. A quick reference:
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `AMOCRM_BASE_URL` | yes | Your amoCRM root URL (e.g. `https://yourname.amocrm.ru`) |
+| `AMOCRM_SUBDOMAIN` | yes | The subdomain portion (`yourname`) |
+| `AMOCRM_CLIENT_ID` | yes | Private Integration client ID (UUID) |
+| `AMOCRM_CLIENT_SECRET` | yes | Private Integration client secret |
+| `AMOCRM_REDIRECT_URI` | yes | OAuth redirect URI (usually `{public_host}/oauth/callback`) |
+| `AMOJO_SCOPE_ID` | yes | Your amoCRM amojo account UUID — first UUID in the chat URL |
+| `AMOJO_X_AUTH_TOKEN` | yes | Manager browser session token (see `.env.example` for capture steps) |
+| `AMOJO_ORIGIN` | no | `Origin` header (your amoCRM root URL) |
+| `AMOJO_REFERER` | no | `Referer` header (your amoCRM root URL + `/`) |
+| `AMOJO_USER_AGENT` | no | `User-Agent` header (defaults to recent Chrome UA) |
+| `AMOJO_PERSONA_NAME` | no | Display name shown in chat (default: `AI Bot`) |
+| `AMOJO_PERSONA_AVATAR` | no | Avatar URL shown in chat |
+| `AMOJO_V2_SCOPE_ID` | no | Optional — enables v2 custom-origin history source |
+| `AMOJO_V2_SECRET` | no | Optional — HMAC secret for v2 history source |
+| `GEMINI_API_KEY` | yes | Google AI Studio API key |
+| `GEMINI_MODEL` | no | Model name (default `gemini-3-flash-preview`) |
+| `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASS` | yes | PostgreSQL connection |
+| `LOG_LEVEL` | no | Root logger level (default `INFO`) |
+| `HTTP_HOST` / `HTTP_PORT` | no | uvicorn bind (defaults: `0.0.0.0:2222`) |
+
+## Running
+
 ```bash
-# 1. Build Docker image
-docker build -t amourapi-bot .
+# Dev
+source venv/bin/activate
+PYTHONPATH=. python -m uvicorn app.main:app --host 0.0.0.0 --port 2222 --reload
 
-# 2. Deploy to server
-docker run -d \
-  --env-file .env \
-  -p 8000:8000 \
-  amourapi-bot
-
-# 3. Configure nginx reverse proxy
-# Point /webhook to your container
-
-# 4. Update AMOCRM_REDIRECT_URI to your domain
+# Prod (plain python)
+source venv/bin/activate
+python app/main.py
 ```
 
----
-
-## 📦 Dependencies
-
-```
-fastapi          # Web framework
-httpx            # Async HTTP client
-google-genai     # Gemini API
-sqlalchemy       # Database ORM
-python-dotenv    # Env vars
+Health check:
+```bash
+curl http://localhost:2222/
+# {"status":"ok","service":"chatbot-sales","version":"0.2.0","db":"ok"}
 ```
 
-See [requirements.txt](./requirements.txt) for full list.
+Token inspection:
+```bash
+curl http://localhost:2222/tokens
+curl -X POST http://localhost:2222/tokens/refresh
+```
 
----
+## Edge cases and special behaviors
 
-## 🎓 Learning Resources
+These are documented here so nobody "helpfully" tries to fix them later.
 
-1. **AmoCRM Chat API v2 Docs**
-   - https://developers.amocrm.ru/rest_api/chats_api/
+1. **Buy-intent skip (UmarAI)** — if a lead is in the `sotib_olmoqchi` status (`83356002`), the bot **stops replying**. It exits before even calling Gemini. Rationale: once a customer expresses purchase intent, a human manager takes over and we don't want the bot to interject.
+2. **UmarAI stage-based prompts** — for the UmarAI pipeline the Gemini prompt is assembled from `prompts/umari/stage_prompt.py` with stage-specific rules, and the LLM is **required** to return strict JSON: `{"answer": "...", "change_to_status_id": "..."}`. Other pipelines return plain text.
+3. **Unsorted lead auto-creation** — if the webhook has no `lead_id` (message came from an unknown contact), the bot searches for an existing contact by `sender_id`, creates one if not found, and then creates a new lead in the **UmarAI pipeline by default** with the initial status `Yangi mijoz (AI)` (`83355998`).
+4. **External-author filter** — the bot replies only when `author_type` is one of `external`, `contact`, `client`, `customer`. Manager / system / bot authors are silently ignored. This prevents reply loops.
+5. **Scoped webhook route** — `POST /webhook/{scope_id}` exists because some chat connectors append the channel scope to the URL. Both routes behave identically.
+6. **Form-data AND JSON webhook support** — amoCRM sends form-encoded nested keys like `message[add][0][text]`; the parser handles that and also accepts JSON bodies as a fallback.
+7. **Chat origin mismatch (352)** — the reason we can't use Chat API v2 custom-origin for replies is documented in the "Why this architecture" section. Attempting to post back through `/v2/origin/custom/{scope_id}` into a native-channel chat returns `400 / error_sub_code 352`. Hard dead end; never going back to that path.
+8. **X-Auth-Token expiration** — the browser session token lives roughly **3–7 days**. When it expires the send starts returning `401`. Renewal is currently manual:
+   - Open amoCRM in Chrome as the manager persona
+   - Send any chat message
+   - DevTools → Network → pick the POST → copy the `x-auth-token` header
+   - Paste into `.env` → restart the bot
+   Auto-renew (Playwright headless login) is a TODO.
+9. **Gemini transient errors** — responses with `503 UNAVAILABLE`, `429 RESOURCE_EXHAUSTED`, `overloaded`, or `high demand` trigger exponential backoff retry (2s → 4s → 8s, up to 4 attempts total). Permanent errors (auth, quota=0, model-not-found) fail fast and log the error.
+10. **Gemini quota exhaustion** — if your API key has no free-tier quota for the selected model, you'll see `limit: 0` in the 429 body. Fix: switch `GEMINI_MODEL` or enable billing on the key.
+11. **JSON apostrophe bug** — Gemini sometimes escapes Uzbek apostrophes as `\'` which is invalid JSON (`ma'qul` → `ma\'qul`). `core/json_normalize.py` rewrites `\'` → `'` before parsing.
+12. **OAuth refresh-token revoked (401)** — if amoCRM returns 400/401 on a refresh attempt, the bot logs `amocrm.oauth.refresh_token_invalid`, deletes the stored token row, and bails. Recovery: visit `{public_host}/oauth/callback?code=...` from a fresh amoCRM authorize flow.
+13. **Persona** — bot messages appear in the amoCRM chat timeline under `AMOJO_PERSONA_NAME` / `AMOJO_PERSONA_AVATAR`. Change these env vars to give the bot a dedicated identity (e.g. create a real "AI Bot" amoCRM user and use its name/avatar).
+14. **Single-worker requirement** — the OAuth-token cache and any module-level state assume exactly one process. **Do not** run multiple uvicorn workers.
+15. **No dedup** — intentionally removed. If amoCRM sends the same webhook twice (rare, but happens on their retry logic), the bot will reply twice. Add dedup back if this becomes a problem.
+16. **Chat history — two sources logged** — both the `/ajax/v3/leads/{id}/events_timeline` endpoint and the amojo v2 custom-origin history endpoint are called in parallel. The richer one wins. Every call logs `history.compare timeline_n=X amojo_n=Y chosen=...` so you can empirically decide whether to keep both or drop the loser.
 
-2. **Custom Origin Integration**
-   - https://developers.amocrm.ru/rest_api/chats_api/custom_origin/
+## Troubleshooting
 
-3. **HMAC-SHA1 Signing**
-   - Python: `hashlib.sha1()` + `hmac.new()`
-   - Standard: RFC 2104
+**Send returns 401:** X-Auth-Token expired. Recapture (see edge case #8).
 
-4. **Gemini API**
-   - https://aistudio.google.com/app/apikey
+**Send returns 352 "chat origin mismatch":** you somehow ended up on the v2 custom-origin path. This file shouldn't exist in the new codebase — check you're on the `cleanup-refactor` branch or later.
 
----
+**Webhook arrives but bot stays silent:** check the log for:
+- `webhook.skipped reason=internal_author` → `author_type` is not external; the bot is doing the right thing.
+- `processor.skipped_buy_intent` → lead is in `sotib_olmoqchi`; bot is intentionally silent.
+- `processor.empty_answer skipping send` → Gemini returned empty or JSON parse failed.
+- `processor.gemini_failed` → Gemini threw after all retries; check transient vs permanent in the traceback.
 
-## ✅ Checklist Before Production
+**Startup fails on import:** `PYTHONPATH=. python -c "from app.main import app"` — any missing env var will fail here with a Pydantic `ValidationError` telling you exactly what's missing.
 
-- [ ] All env vars configured in `.env`
-- [ ] Ran `diagnose_v2_config.py` (all checks passed)
-- [ ] Ran `test_v2_integrated.py` (message sent successfully)
-- [ ] Sent test message in Telegram
-- [ ] Verified message appears in AmoCRM chat
-- [ ] Checked logs for errors
-- [ ] Updated AMOCRM_REDIRECT_URI to your domain
-- [ ] Set up webhook forwarding (ngrok or real domain)
-- [ ] Configured database (PostgreSQL running)
-- [ ] Tested fallback to v1 API (optional)
+## TODO
 
----
+- **X-Auth-Token auto-renew** via Playwright headless login + cookie capture
+- **Dedicated "AI Bot" amoCRM user** + matching persona
+- **Rekruting pipeline prompts** under `app/prompts/rekruting/` (currently a minimal inline stub)
+- **Systemd unit file** for production auto-restart
+- **Empirical decision** on which chat history source to keep (timeline vs amojo v2)
+- Optional: persistent dedup table if duplicate webhooks become a real issue
 
-## 📞 Support
+## License
 
-If something doesn't work:
-
-1. **Check logs**
-   ```bash
-   tail -f logs/app.log
-   ```
-
-2. **Run diagnostic**
-   ```bash
-   python scripts/diagnose_v2_config.py
-   ```
-
-3. **Read docs**
-   - [CHAT_API_V2_GUIDE.md](./CHAT_API_V2_GUIDE.md) → Troubleshooting
-   - [VISUAL_GUIDE.md](./VISUAL_GUIDE.md) → Architecture
-
-4. **Check code**
-   - [app/services/amojo_v2_send.py](./app/services/amojo_v2_send.py) → Has logging
-   - [app/functions/webhook.py](./app/functions/webhook.py) → Main flow
-
----
-
-## 🎉 Summary
-
-You have:
-- ✅ **AmoCRM Chat API v2 integration** (secure, token-free)
-- ✅ **Automatic message sending** to users
-- ✅ **Full testing suite** for verification
-- ✅ **Comprehensive documentation** for maintenance
-- ✅ **Production-ready code** with error handling
-- ✅ **Fallback system** for reliability
-
-**Everything is ready to go!** 🚀
-
-### Next Steps
-1. Read [QUICKSTART.md](./QUICKSTART.md) (5 min)
-2. Run tests (2 min)
-3. Deploy bot (5 min)
-4. Send test message (1 min)
-5. Verify in AmoCRM UI ✅
-
-**Total: ~15 minutes to full deployment!**
-
----
-
-**Last Updated:** April 9, 2026
-**Status:** ✅ Production Ready
-
+Private project. No license granted.
