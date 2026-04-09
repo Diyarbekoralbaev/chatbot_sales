@@ -591,6 +591,8 @@ async def _process_amo_message_impl(raw_data: Dict[str, Any], *, combined_text_o
                 logger.exception("AI generation failed. lead_id=%s pipeline_id=%s", lead_id, pipeline_id)
                 return
 
+            logger.info("AI raw response. lead_id=%s text=%r", lead_id, ai_response_text[:1000])
+
             desired_status_id: Optional[str] = None
             if is_umari:
                 parsed_json = parse_umari_llm_json(ai_response_text)
@@ -604,9 +606,16 @@ async def _process_amo_message_impl(raw_data: Dict[str, Any], *, combined_text_o
 
                 ai_response_text = (parsed_json.get("answer") or "").strip()
                 desired_status_id = parsed_json.get("change_to_status_id")
+                logger.info(
+                    "UmarAI parsed. lead_id=%s answer=%r change_to_status_id=%s",
+                    lead_id,
+                    ai_response_text[:500],
+                    desired_status_id,
+                )
 
                 if not ai_response_text:
                     logger.info("UmarAI LLM returned empty answer; skipping send. lead_id=%s", lead_id)
+                    return
 
             if desired_status_id:
                 after_reply_status_id = str(desired_status_id)
@@ -615,50 +624,54 @@ async def _process_amo_message_impl(raw_data: Dict[str, Any], *, combined_text_o
             chat_id = parsed.get("chat_id")
             sender_id = parsed.get("sender_id")
             sender_name = raw_data.get("message[add][0][author][name]", "Client")
+            talk_id = parsed.get("talk_id")
+            contact_id = parsed.get("contact_id")
+            account_id = raw_data.get("account[id]")
 
-            # Try v2 API first (works for custom origin telegram and other channels)
-            if chat_id and sender_id:
+            # PRIMARY: v1 amojo chats API using X-Auth-Token (browser-session mode).
+            # This posts as a manager/persona into the NATIVE channel (Telegram,
+            # WA, Instagram, etc.) — no custom origin scope, no origin mismatch.
+            # Requires AMOJO_SCOPE_ID + AMOJO_X_AUTH_TOKEN env vars.
+            if chat_id and talk_id and sender_id and contact_id and account_id:
+                try:
+                    sent = await send_amojo_message(
+                        access_token=access_token,
+                        chat_id=str(chat_id),
+                        lead_id=int(lead_id),
+                        recipient_id=str(sender_id),
+                        crm_dialog_id=int(talk_id),
+                        crm_contact_id=int(contact_id),
+                        crm_account_id=int(account_id),
+                        text=ai_response_text,
+                    )
+                    logger.info(
+                        "amojo v1 (X-Auth-Token) send %s. lead_id=%s chat_id=%s",
+                        "succeeded" if sent else "failed", lead_id, chat_id,
+                    )
+                except Exception:
+                    logger.exception("amojo v1 send crashed. lead_id=%s", lead_id)
+                    sent = False
+
+            # FALLBACK 1: v2 custom origin (only works for chats your custom
+            # channel owns; will 352 for native-origin chats — kept as a fallback
+            # for future custom channel setups).
+            if not sent and chat_id and sender_id:
                 try:
                     result = await send_message_reply(
-                        conversation_id=str(chat_id),
+                        conversation_ref_id=str(chat_id),
                         client_id=str(sender_id),
                         client_name=str(sender_name),
                         message_text=ai_response_text,
                         silent=False,
                     )
                     sent = result is not None
-                    logger.info("v2 custom origin send %s. lead_id=%s chat_id=%s",
-                               "succeeded" if sent else "failed", lead_id, chat_id)
+                    logger.info(
+                        "v2 custom origin send %s. lead_id=%s conversation_ref_id=%s",
+                        "succeeded" if sent else "failed", lead_id, chat_id,
+                    )
                 except Exception:
                     logger.exception("amojo v2 custom origin send crashed. lead_id=%s", lead_id)
                     sent = False
-
-            # Fallback: try v1 amojo message API (for old channels)
-            if not sent:
-                chat_id = parsed.get("chat_id")
-                talk_id = parsed.get("talk_id")
-                recipient_id = parsed.get("sender_id")
-                contact_id = parsed.get("contact_id")
-                account_id = raw_data.get("account[id]")
-
-                if chat_id and talk_id and recipient_id and contact_id and account_id:
-                    try:
-                        sent = await send_amojo_message(
-                            access_token=access_token,
-                            chat_id=str(chat_id),
-                            lead_id=int(lead_id),
-                            recipient_id=str(recipient_id),
-                            crm_dialog_id=int(talk_id),
-                            crm_contact_id=int(contact_id),
-                            crm_account_id=int(account_id),
-                            text=ai_response_text,
-                        )
-                        if not sent:
-                            async with async_session_maker() as session:
-                                access_token = await get_valid_access_token(session)
-                    except Exception:
-                        logger.exception("amojo v1 send crashed. lead_id=%s", lead_id)
-                        sent = False
 
             if not sent:
                 try:
@@ -728,26 +741,12 @@ async def process_amo_message(raw_data: Dict[str, Any]) -> None:
         parsed = _parse_message_add(raw_data)
         logger.info("Parsed message add: %s", parsed)
 
-        message_id = parsed.get("message_id") or parsed.get("msgid") or _dedup_key(raw_data)
-        if not await _dedup_check_and_mark(message_id):
-            logger.info("Dedup: message_id=%s already processed; skipping.", message_id)
-            return
-
         # Critical safety: respond only to external
         if not _is_external_author(parsed.get("author_type")):
             logger.info("Skipping: non-external author_type=%s", parsed.get("author_type"))
             return
 
-        message_text = (parsed.get("message_text") or "").strip()
-
-        # Debounce only when lead_id exists (normal case). For unsorted message without lead_id,
-        # bypass debounce so we can create lead and respond.
-        if parsed.get("lead_id") and message_text:
-            key = _debounce_key(parsed)
-            await _queue_debounced_message(key=key, text=message_text, raw_data=raw_data)
-            logger.info("Debounce queued message. key=%s", key)
-            return
-
+        # Debounce removed: process immediately. Dedup is handled inside _process_amo_message_impl.
         await _process_amo_message_impl(raw_data)
         return
 

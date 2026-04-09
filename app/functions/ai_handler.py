@@ -255,17 +255,39 @@ async def _gemini_generate(
 
     prompt = system_text + "\n\n" + user_text
 
-    # SDK path
+    # SDK path with retry on transient errors (503 UNAVAILABLE, 429, etc.)
     if genai is not None:
         def _call() -> str:
             client = _gemini_client(api_key)
             resp = client.models.generate_content(model=model, contents=prompt)
             return (resp.text or "").strip()
 
-        text = await asyncio.to_thread(_call)
-        if not text:
-            raise RuntimeError("Gemini returned empty response")
-        return text
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 5):  # 4 attempts total
+            try:
+                text = await asyncio.to_thread(_call)
+                if not text:
+                    raise RuntimeError("Gemini returned empty response")
+                return text
+            except Exception as e:
+                last_exc = e
+                msg = str(e)
+                # Retry on transient server errors; fail fast on auth/validation
+                is_transient = any(
+                    s in msg for s in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded", "high demand")
+                )
+                if not is_transient or attempt == 4:
+                    raise
+                delay = 2 ** attempt  # 2s, 4s, 8s
+                logger.warning(
+                    "Gemini transient error (attempt %d/4): %s — retrying in %ds",
+                    attempt, msg[:200], delay,
+                )
+                await asyncio.sleep(delay)
+        # Unreachable, but keep mypy happy
+        if last_exc:
+            raise last_exc
+        raise RuntimeError("Gemini retry loop exited unexpectedly")
 
     # REST fallback path
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
