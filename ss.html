@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>A Message For You</title>
+    <style>
+        body {
+            background-color: #0d1117;
+            color: #c9d1d9;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+        }
+
+        #heart-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        pre {
+            font-size: 1.1vw;
+            white-space: pre;
+            line-height: 1.1;
+            font-weight: bold;
+            color: white; /* Initial color for reveal */
+            text-shadow: 0 0 5px rgba(255, 255, 255, 0.3);
+        }
+
+        #final-message {
+            margin-top: 30px;
+            font-size: 1.5em;
+            color: #a371f7;
+            opacity: 0;
+            font-style: italic;
+            text-align: center;
+        }
+
+        /* Heart Pulse Animation */
+        @keyframes heartPulse {
+            0% { color: #d0c0c0; text-shadow: 0 0 5px rgba(255, 255, 255, 0.3); }
+            50% { color: #f85149; text-shadow: 0 0 15px rgba(248, 81, 73, 0.7); }
+            100% { color: #d0c0c0; text-shadow: 0 0 5px rgba(255, 255, 255, 0.3); }
+        }
+
+        /* Message Shimmer Animation */
+        @keyframes shimmer {
+            0% { color: #a371f7; }
+            50% { color: #c9d1d9; }
+            100% { color: #a371f7; }
+        }
+
+        /* Add classes for animation via JS */
+        .pulse { animation: heartPulse 1s infinite; }
+        .shimmer { animation: shimmer 2s infinite; }
+
+    </style>
+</head>
+<body>
+    <div id="heart-container">
+        <pre id="heart"></pre>
+        <div id="final-message"></div>
+    </div>
+    <script>
+        const heartElement = document.getElementById('heart');
+        const messageElement = document.getElementById('final-message');
+
+        const heartTemplate = [
+            "         ******* ******* ",
+            "       ********* ********* ",
+            "     *********************** ",
+            "   *************************** ",
+            "  ***************************** ",
+            " ******************************* ",
+            " ******************************* ",
+            " ******************************* ",
+            "  ***************************** ",
+            "   *************************** ",
+            "     *********************** ",
+            "       ******************** ",
+            "         **************** ",
+            "           ************ ",
+            "             ******** ",
+            "               **** ",
+            "                ** ",
+            "                                  "
+        ];
+
+        const text = "I LOVE YOU ";
+        let char_idx = 0;
+        const final_heart_array = [];
+
+        for (const row of heartTemplate) {
+            let new_row = "";
+            for (const char of row) {
+                if (char === "*") {
+                    new_row += text[char_idx % text.length];
+                    char_idx++;
+                } else {
+                    new_row += char;
+                }
+            }
+            final_heart_array.push(new_row);
+        }
+
+        const full_heart_string = final_heart_array.join("\n");
+
+        // --- Animation Functions ---
+
+        async function revealHeart() {
+            heartElement.innerText = "";
+            // Keep the initial color (white) during reveal
+            for (let i = 0; i < full_heart_string.length; i++) {
+                heartElement.innerText += full_heart_string[i];
+                await new Promise(resolve => setTimeout(resolve, 3)); // Speed of typing
+            }
+        }
+
+        async function startPulse() {
+            // Give a tiny pause, then start pulse.
+            await new Promise(resolve => setTimeout(resolve, 300));
+            heartElement.classList.add('pulse');
+        }
+
+        async function revealFinalMessage() {
+            // Final message with placeholder text.
+            const finalMessage = "Просто потому что скучаю.";
+            // First, make it visible but transparent, and set text.
+            messageElement.style.opacity = '1';
+            messageElement.style.color = 'transparent';
+            messageElement.innerText = "";
+
+            // Wait for pulse to establish.
+            await new Promise(resolve => setTimeout(resolve, 1000));
+
+            // Now reveal char by char.
+            for (let i = 0; i < finalMessage.length; i++) {
+                messageElement.innerText += finalMessage[i];
+                // Make the newly added character shimmer.
+                messageElement.style.color = '#a371f7';
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            // After message is fully revealed, start its permanent shimmer.
+            messageElement.classList.add('shimmer');
+        }
+
+        async function runAnimationSequence() {
+            await revealHeart();
+            await startPulse();
+            await revealFinalMessage();
+        }
+
+        runAnimationSequence();
+
+    </script>
+</body>
+</html>
